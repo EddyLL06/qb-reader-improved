@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QuizBowl Live</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ================================================================== -->
+  <!--  LOBBY                                                              -->
+  <!-- ================================================================== -->
+  <div id="lobby-view" class="view active">
+    <div class="lobby-hero">
+      <h1 class="logo">QuizBowl <span class="accent">Live</span></h1>
+      <p class="subtitle">Real-time multiplayer quiz bowl &mdash; powered by QBReader</p>
+    </div>
+
+    <div class="lobby-grid">
+      <div class="card join-card">
+        <h2>Play</h2>
+        <div class="form-group">
+          <label for="username-input">Your Name</label>
+          <input id="username-input" type="text" placeholder="e.g. Magnus" maxlength="30" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="room-input">Room</label>
+          <input id="room-input" type="text" placeholder="e.g. my-room" maxlength="50" autocomplete="off">
+        </div>
+        <button id="join-btn" class="btn btn-primary btn-lg">Join Room</button>
+        <p class="hint">If the room doesn't exist it will be created.</p>
+      </div>
+
+      <div class="card rooms-card">
+        <div class="card-header-row">
+          <h2>Active Rooms</h2>
+          <button id="refresh-rooms-btn" class="btn btn-ghost btn-sm">Refresh</button>
+        </div>
+        <div id="room-list" class="room-list">
+          <p class="empty-state">No active rooms yet.</p>
+        </div>
+      </div>
+    </div>
+
+    <footer class="lobby-footer">
+      Questions from <a href="https://www.qbreader.org" target="_blank" rel="noopener">QBReader</a>
+    </footer>
+  </div>
+
+  <!-- ================================================================== -->
+  <!--  GAME                                                               -->
+  <!-- ================================================================== -->
+  <div id="game-view" class="view">
+    <header class="game-header">
+      <div class="hdr-left">
+        <button id="leave-btn" class="btn btn-ghost">&larr; Leave</button>
+        <h2 id="room-title" class="room-title"></h2>
+      </div>
+      <div class="hdr-right">
+        <!-- Filter icon: categories & difficulties -->
+        <button id="filter-btn" class="btn btn-ghost btn-icon" title="Categories &amp; Difficulties">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+          </svg>
+        </button>
+        <!-- Gear icon: game settings -->
+        <button id="settings-btn" class="btn btn-ghost btn-icon" title="Game Settings">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="game-layout">
+      <!-- Scoreboard -->
+      <aside class="panel scoreboard-panel">
+        <h3>Scoreboard</h3>
+        <div id="player-list" class="player-list"></div>
+        <button id="clear-stats-btn" class="btn btn-ghost btn-sm btn-block">Clear Stats</button>
+      </aside>
+
+      <!-- Centre: action bar + event log -->
+      <main class="centre-col" id="centre-col">
+        <div class="action-bar">
+          <button id="buzz-btn" class="buzz-btn" disabled>
+            BUZZ <span class="key-hint">Space</span>
+          </button>
+          <button id="next-btn" class="btn btn-accent btn-lg btn-next">
+            Next <span class="key-hint">N</span>
+          </button>
+        </div>
+
+        <!-- Answer input -->
+        <div id="answer-section" class="answer-section hidden">
+          <div class="answer-row">
+            <input id="answer-input" type="text" placeholder="Type your answer…" autocomplete="off">
+            <button id="submit-answer-btn" class="btn btn-primary">Submit</button>
+          </div>
+          <div class="timer-bar"><div id="timer-fill" class="timer-fill"></div></div>
+          <div id="timer-seconds-display" class="timer-secs-display"></div>
+          <div id="prompt-text" class="prompt-text hidden"></div>
+        </div>
+
+        <!-- Global timer / spectator view -->
+        <div id="spectator-timer" class="spectator-timer hidden">
+          <div class="spectator-timer-row">
+            <span id="spectator-timer-label" class="spectator-timer-label"></span>
+            <span id="spectator-timer-seconds" class="spectator-timer-seconds"></span>
+          </div>
+          <div class="timer-bar"><div id="spectator-timer-fill" class="timer-fill"></div></div>
+          <div id="live-answer-display" class="live-answer-display hidden"></div>
+        </div>
+
+        <!-- Event log -->
+        <div id="event-log" class="event-log">
+          <div class="event-log-entry system-entry">Press <kbd>Next</kbd> to start a question.</div>
+        </div>
+      </main>
+
+      <!-- Chat -->
+      <aside class="panel chat-panel">
+        <h3>Chat</h3>
+        <div id="chat-messages" class="chat-messages"></div>
+        <div class="chat-input-row">
+          <input id="chat-input" type="text" placeholder="Send a message…" maxlength="500" autocomplete="off">
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!--  FILTER MODAL  (Categories + Difficulties)                          -->
+  <!-- ================================================================== -->
+  <div id="filter-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog filter-dialog">
+      <div class="modal-header">
+        <h2>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:6px"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+          Categories &amp; Difficulties
+        </h2>
+        <button id="close-filter-btn" class="btn btn-ghost btn-icon">&times;</button>
+      </div>
+      <div class="modal-body">
+
+        <div class="setting-group">
+          <label>Difficulties</label>
+          <div id="difficulty-checks" class="chip-grid"></div>
+        </div>
+
+        <div class="setting-group">
+          <div class="cat-header-row">
+            <label style="margin-bottom:0">Categories</label>
+            <button id="toggle-all-cats-btn" class="btn btn-ghost btn-sm">Toggle All</button>
+          </div>
+          <div class="cat-3col">
+            <div class="cat-col" id="cat-col-cats">
+              <div class="cat-col-header">Category</div>
+            </div>
+            <div class="cat-col" id="cat-col-subs">
+              <div class="cat-col-header">Subcategory</div>
+            </div>
+            <div class="cat-col" id="cat-col-alts">
+              <div class="cat-col-header">Alternate</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+      <div class="modal-footer">
+        <button id="save-filter-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!--  SETTINGS MODAL  (Game options)                                     -->
+  <!-- ================================================================== -->
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:6px"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Game Settings
+        </h2>
+        <button id="close-settings-btn" class="btn btn-ghost btn-icon">&times;</button>
+      </div>
+      <div class="modal-body">
+
+        <div class="setting-group">
+          <label>Reading Speed <span id="speed-val" class="tag">50</span></label>
+          <input id="speed-slider" type="range" min="0" max="100" value="50">
+          <div class="range-labels"><span>Slow</span><span>Fast</span></div>
+        </div>
+
+        <div class="setting-group">
+          <label>Year Range</label>
+          <div class="inline-fields">
+            <input id="min-year" type="number" min="2000" max="2026" value="2005">
+            <span class="sep">&ndash;</span>
+            <input id="max-year" type="number" min="2000" max="2026" value="2025">
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <label>Target Score <span class="tag" style="font-size:.72rem">0 = no limit</span></label>
+          <input id="target-score" type="number" min="0" max="9999" value="0" class="target-score-input">
+        </div>
+
+        <div class="setting-group toggles">
+          <label class="toggle-label">
+            <input id="bonuses-toggle" type="checkbox">
+            <span>Bonuses after correct tossup</span>
+          </label>
+          <label class="toggle-label">
+            <input id="negs-toggle" type="checkbox" checked>
+            <span>Negs (&minus;5 for wrong buzz)</span>
+          </label>
+          <label class="toggle-label">
+            <input id="rebuzz-toggle" type="checkbox">
+            <span>Allow rebuzz (same player can buzz again)</span>
+          </label>
+          <label class="toggle-label">
+            <input id="powermark-toggle" type="checkbox">
+            <span>Powermark-only questions</span>
+          </label>
+          <label class="toggle-label">
+            <input id="standard-toggle" type="checkbox">
+            <span>Standard tournament sets only</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="save-settings-btn" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!--  GAME OVER MODAL                                                    -->
+  <!-- ================================================================== -->
+  <div id="game-over-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2>Game Over</h2>
+      </div>
+      <div class="modal-body">
+        <div id="game-over-winner" class="game-over-winner"></div>
+        <div id="game-over-leaderboard" class="game-over-leaderboard"></div>
+      </div>
+      <div class="modal-footer game-over-footer">
+        <button id="continue-game-btn" class="btn btn-ghost">Continue Playing</button>
+        <button id="new-game-btn" class="btn btn-primary">New Game</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="client.js"></script>
+</body>
+</html>
