@@ -44,6 +44,17 @@ io.on('connection', (socket) => {
       if (empty) { prev.destroy(); manager.rooms.delete(prev.name); }
     }
 
+    // Emit constants on the same socket RIGHT BEFORE room-state (from addPlayer).
+    // Both travel on the same TCP connection, so arrival order is guaranteed.
+    // This eliminates the race where room-state arrived before the async
+    // get-constants response, leaving categories/difficulties empty.
+    socket.emit('constants', {
+      categories: CATEGORIES,
+      subcategories: SUBCATEGORIES,
+      alternateSubcategories: ALTERNATE_SUBCATEGORIES,
+      difficulties: DIFFICULTIES,
+    });
+
     const room = manager.getOrCreate(roomName);
     room.addPlayer(socket, username);
     socket.currentRoom = room;
