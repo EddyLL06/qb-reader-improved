@@ -1,0 +1,135 @@
+# QuizBowl Live
+
+Real-time multiplayer quiz bowl in the browser, powered by the [QBReader](https://www.qbreader.org) question database.
+
+## Features
+
+- **Real-time multiplayer** — any number of players share a room, zero server setup per game
+- **Live question reading** — words revealed one at a time at configurable speed
+- **Buzz-in system** — first buzz locks others out; 10-second answer window with decimal countdown
+- **End-of-question window** — 10-second bonus buzz window after full reveal (no neg, no power)
+- **Bonuses** — optional 3-part bonus questions awarded after a correct tossup
+- **Scoring** — powers (+15), tens (+10), negs (−5); per-player stats tracked live (P/TU/N, PPB)
+- **Target score** — optional win condition triggers a game-over leaderboard
+- **3-column category filter** — granular category / subcategory / alternate selection (QBReader-style)
+- **Live answer preview** — spectators see the answering player's keystrokes in real time
+- **In-game chat** — persistent chat panel per room
+- **Configurable settings** — reading speed, year range, negs, rebuzz, powermark-only, standard sets
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Server | Node.js + Express |
+| Real-time | Socket.io |
+| Client | Vanilla JS / HTML / CSS — no framework, no build step |
+| Questions | [QBReader REST API](https://www.qbreader.org/api-docs) |
+
+## Prerequisites
+
+- Node.js 18 or later
+- npm
+
+## Quick Start
+
+```bash
+git clone https://github.com/EddyLL06/qb-reader-improved.git
+cd qb-reader-improved
+npm install
+npm start
+```
+
+Open **http://localhost:3000** in your browser. Open a second tab to test multiplayer.
+
+## Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `3000` | HTTP listening port |
+| `NODE_ENV` | _(unset)_ | Set to `production` for JSON log output |
+| `LOG_LEVEL` | `info` (prod) / `debug` (dev) | Logging verbosity: `error` · `warn` · `info` · `debug` |
+
+## Deployment (Railway)
+
+1. Push the repo to GitHub
+2. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub repo**
+3. Select the repository — Railway auto-detects Node.js and runs `npm start`
+4. Railway sets `NODE_ENV=production` automatically, switching logs to structured JSON
+
+No environment variables are required for basic operation.
+
+## How to Play
+
+1. Enter a **name** and **room name**, then click **Join Room** (the room is created if it doesn't exist)
+2. Click the **funnel icon** (top-right) to open the filter — select categories and difficulties, then **Save**
+3. Click **Next** (or press `N`) to fetch and start reading a question
+4. Press **Space** (or click **BUZZ**) to interrupt reading and answer
+5. Type your answer and press **Enter** or click **Submit** — you have 10 seconds
+6. After the question is fully read, a **10-second end-of-question window** opens:
+   - Any player who hasn't buzzed yet may attempt an answer
+   - No neg penalty; no power bonus
+7. If a target score is set, the first player to reach it triggers the game-over screen
+
+## Settings Reference
+
+### Filter modal (funnel icon)
+
+| Setting | Description |
+|---|---|
+| Difficulties | 1 (Middle School) through 10 (National Tournament) |
+| Categories | Literature, History, Science, Fine Arts, Religion, Mythology, Philosophy, Social Science, Current Events, Geography, Other Academic, Pop Culture |
+| Subcategories | Fine-grained selection within each category |
+| Alternate subcategories | Additional sub-groupings for Literature, Science, Fine Arts, Social Science |
+
+> **At least one category must be selected before fetching a question.**
+
+### Game Settings modal (gear icon)
+
+| Setting | Default | Description |
+|---|---|---|
+| Reading Speed | 50 | 0 = slowest (~350 ms/word), 100 = fastest (~50 ms/word) |
+| Year Range | 2005–2025 | Filter questions by tournament year |
+| Target Score | 0 (off) | First player to reach this score wins the game |
+| Bonuses | Off | Award a 3-part bonus after each correct tossup |
+| Negs | On | Wrong buzz before end of question costs −5 points |
+| Allow Rebuzz | Off | Allow the same player to buzz more than once per question |
+| Powermark-only | Off | Only fetch questions that contain a powermark |
+| Standard Sets Only | Off | Only fetch questions from standard tournament sets |
+
+## Logging
+
+The server uses a structured logger (`logger.js`) with four levels:
+
+| Level | When used |
+|---|---|
+| `error` | API failures, unexpected exceptions |
+| `warn` | Empty fetch results, blocked actions (no categories selected) |
+| `info` | Game events — tossup start, buzz, answer result, game over, join/leave |
+| `debug` | Cache fills, individual socket events |
+
+- **Local dev** — colourised, human-readable text
+- **Production** (`NODE_ENV=production`) — newline-delimited JSON, compatible with Railway's log viewer and external aggregators
+
+Override the level at any time:
+```bash
+LOG_LEVEL=debug npm start
+```
+
+## Project Structure
+
+```
+qb-reader-improved/
+├── server.js      # Express + Socket.io entry point; socket event routing
+├── game.js        # Authoritative room state machine (all game logic lives here)
+├── api.js         # Thin QBReader REST API wrapper
+├── logger.js      # Zero-dependency structured logger (colourised dev / JSON prod)
+├── package.json
+└── public/
+    ├── index.html # Single-page app shell (two modals: filter + game settings)
+    ├── client.js  # Vanilla JS client — socket event handlers, UI, client-side timer
+    └── style.css  # Dark-theme stylesheet; CSS Grid 3-column layout
+```
+
+## Credits
+
+Questions provided by [QBReader](https://www.qbreader.org) — an open, community-maintained quiz bowl question database.

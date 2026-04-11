@@ -1,4 +1,5 @@
 const api = require('./api');
+const log = require('./logger');
 
 const STATES = {
   IDLE: 'idle',
@@ -172,6 +173,7 @@ class Room {
     const player = new Player(socket.id, username, socket);
     this.players.set(socket.id, player);
     socket.join(this.name);
+    log.debug('Player added to room', { room: this.name, playerId: socket.id, username, playerCount: this.players.size });
 
     // Full state sync for the new player
     socket.emit('room-state', {
@@ -279,6 +281,7 @@ class Room {
 
   _refillTossups() {
     if (this._tossupFetchPromise) return this._tossupFetchPromise;
+    log.debug('Refilling tossup cache', { room: this.name, currentSize: this.tossupCache.length });
     const s = this.settings;
     this._tossupFetchPromise = api.getRandomTossups({
       number: 20,
@@ -291,9 +294,12 @@ class Room {
       powermarkOnly: s.powermarkOnly || undefined,
       standardOnly: s.standardOnly || undefined,
     }).then(data => {
+      const count = (data.tossups || []).length;
       this.tossupCache.push(...(data.tossups || []));
+      log.debug('Tossup cache refilled', { room: this.name, fetched: count, newSize: this.tossupCache.length });
+      if (count === 0) log.warn('Tossup fetch returned 0 results — check category/difficulty filters', { room: this.name });
     }).catch(e => {
-      console.error('[Room %s] tossup fetch failed: %s', this.name, e.message);
+      log.error('Tossup fetch failed', { room: this.name, error: e.message });
     }).finally(() => {
       this._tossupFetchPromise = null;
     });
@@ -302,6 +308,7 @@ class Room {
 
   _refillBonuses() {
     if (this._bonusFetchPromise) return this._bonusFetchPromise;
+    log.debug('Refilling bonus cache', { room: this.name, currentSize: this.bonusCache.length });
     const s = this.settings;
     this._bonusFetchPromise = api.getRandomBonuses({
       number: 20,
@@ -313,9 +320,12 @@ class Room {
       maxYear: s.maxYear,
       standardOnly: s.standardOnly || undefined,
     }).then(data => {
+      const count = (data.bonuses || []).length;
       this.bonusCache.push(...(data.bonuses || []));
+      log.debug('Bonus cache refilled', { room: this.name, fetched: count, newSize: this.bonusCache.length });
+      if (count === 0) log.warn('Bonus fetch returned 0 results — check category/difficulty filters', { room: this.name });
     }).catch(e => {
-      console.error('[Room %s] bonus fetch failed: %s', this.name, e.message);
+      log.error('Bonus fetch failed', { room: this.name, error: e.message });
     }).finally(() => {
       this._bonusFetchPromise = null;
     });
@@ -365,6 +375,7 @@ class Room {
 
   async handleNext() {
     if (this.settings.categories.length === 0) {
+      log.warn('handleNext blocked — no categories selected', { room: this.name });
       this.emit('error', { message: 'Please select at least one category in the filter before fetching a question.' });
       return;
     }
@@ -386,6 +397,7 @@ class Room {
 
     const tossup = await this._nextTossup();
     if (!tossup) {
+      log.warn('No tossup available after cache refill', { room: this.name });
       this.emit('error', { message: 'No questions found. Try adjusting filters.' });
       return;
     }
@@ -402,6 +414,7 @@ class Room {
 
     for (const p of this.players.values()) p.tuh++;
 
+    log.info('Tossup started', { room: this.name, category: tossup.category, subcategory: tossup.subcategory, difficulty: tossup.difficulty, set: tossup.set?.name, words: this.words.length });
     this.state = STATES.READING;
     this.emit('new-tossup', {
       category: tossup.category,
@@ -453,6 +466,7 @@ class Room {
       return;
     }
 
+    log.info('End-of-question window opened', { room: this.name, buzzedCount: this.buzzedPlayers.size });
     this.state = STATES.END_OF_QUESTION;
     // Keep buzzedPlayers intact — players who already buzzed cannot buzz again
     // in this window unless allowRebuzz is on.
@@ -474,6 +488,7 @@ class Room {
 
   _deadQuestion() {
     this._clearAllTimers();
+    log.info('Tossup dead (no correct answer)', { room: this.name, answer: this.currentTossup?.answer });
     this.state = STATES.ANSWER_REVEALED;
     this.emit('tossup-end', {
       answer: this.currentTossup.answer,
@@ -486,6 +501,7 @@ class Room {
 
   _skipTossup() {
     this._clearAllTimers();
+    log.info('Tossup skipped', { room: this.name, answer: this.currentTossup?.answer });
     for (const p of this.players.values()) p.tuh = Math.max(0, p.tuh - 1);
     this.state = STATES.ANSWER_REVEALED;
     this.emit('tossup-end', {
@@ -524,6 +540,7 @@ class Room {
     this.state = STATES.BUZZING;
     this.currentLiveAnswer = '';
 
+    log.info('Buzz', { room: this.name, player: player.username, wordIndex: this.wordIndex, fromEOQ: inEOQ });
     this.emit('player-buzzed', {
       playerId,
       username: player.username,
@@ -573,7 +590,7 @@ class Room {
     try {
       result = await api.checkAnswer(this.currentTossup.answer, givenAnswer);
     } catch (e) {
-      console.error('[Room %s] check-answer error: %s', this.name, e.message);
+      log.error('Tossup check-answer API error', { room: this.name, error: e.message });
       result = { directive: 'reject' };
     }
 
@@ -594,6 +611,7 @@ class Room {
 
     if (result.directive === 'accept') {
       if (isPower) player.powers++; else player.tens++;
+      log.info('Answer accepted', { room: this.name, player: player.username, givenAnswer, points: isPower ? 15 : 10, isPower });
 
       this.state = STATES.ANSWER_REVEALED;
       this.emit('answer-result', {
@@ -616,6 +634,7 @@ class Room {
     } else {
       // reject
       if (!fromEOQ && this.settings.negs) player.negs++;
+      log.info('Answer rejected', { room: this.name, player: player.username, givenAnswer, points: (!fromEOQ && this.settings.negs) ? -5 : 0 });
 
       this.emit('answer-result', {
         playerId,
@@ -662,6 +681,7 @@ class Room {
   _triggerGameOver(winner) {
     this._gameOverTriggered = true;
     this._clearAllTimers();
+    log.info('Game over', { room: this.name, winner: winner.username, points: winner.points, targetScore: this.settings.targetScore });
     this.state = STATES.IDLE;
     this.emit('game-over', {
       winner: winner.username,
@@ -687,6 +707,7 @@ class Room {
     const player = this.players.get(this.bonusPlayer);
     if (player) player.bonusesHeard++;
 
+    log.info('Bonus started', { room: this.name, player: player?.username, category: bonus.category, parts: bonus.parts.length });
     this.state = STATES.BONUS_START;
     this.emit('bonus-start', {
       leadin: bonus.leadin_sanitized || bonus.leadin,
@@ -738,7 +759,7 @@ class Room {
     try {
       result = await api.checkAnswer(this.currentBonus.answers[this.bonusPart], givenAnswer);
     } catch (e) {
-      console.error('[Room %s] bonus check-answer error: %s', this.name, e.message);
+      log.error('Bonus check-answer API error', { room: this.name, error: e.message });
       result = { directive: 'reject' };
     }
 
@@ -830,6 +851,7 @@ class Room {
     this._bonusFetchPromise = null;
 
     const player = this.players.get(playerId);
+    log.info('Settings updated', { room: this.name, updatedBy: player?.username, type: s._type || 'game', categories: this.settings.categories.length, difficulties: this.settings.difficulties });
     this.emit('settings-updated', {
       settings: this.settings,
       updatedBy: player?.username,
