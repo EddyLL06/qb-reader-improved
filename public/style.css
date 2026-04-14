@@ -69,7 +69,7 @@ input, button, select, textarea { font-family: inherit; font-size: inherit; }
   transition: background .15s, border-color .15s, transform .1s;
 }
 .btn:hover { background: var(--surface-3); border-color: var(--border-light); }
-.btn:active { transform: scale(.97); }
+.btn:active { transform: scale(.95); }
 .btn:disabled { opacity: .4; pointer-events: none; }
 
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
@@ -299,32 +299,32 @@ kbd {
   flex-shrink: 0;
 }
 
-/* Buzz button */
 .buzz-btn {
   width: 160px; height: 52px;
   border-radius: var(--radius);
-  border: 2px solid var(--buzz-red);
-  background: linear-gradient(145deg, #dc2626, #b91c1c);
+  border: 2px solid var(--buzz-purple);
+  background: linear-gradient(145deg, #7c3aed, #6d28d9);
   color: #fff;
   font-size: 1.1rem;
   font-weight: 800;
   letter-spacing: .06em;
   cursor: pointer;
   transition: box-shadow .15s, transform .1s, opacity .15s;
-  box-shadow: 0 0 20px var(--buzz-glow);
+  box-shadow: 0 0 24px rgba(139,92,246,.35), 0 4px 20px rgba(0,0,0,.4);
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  animation: buzz-glow-pulse 2s ease-in-out infinite;
 }
 .buzz-btn:hover:not(:disabled) {
-  box-shadow: 0 0 32px var(--buzz-glow);
-  transform: scale(1.03);
+  box-shadow: 0 0 32px rgba(139,92,246,.5), 0 4px 24px rgba(0,0,0,.5);
+  transform: scale(1.04);
 }
-.buzz-btn:active:not(:disabled) { transform: scale(.96); }
+.buzz-btn:active:not(:disabled) { transform: scale(.92); }
 .buzz-btn:disabled {
   opacity: .3;
   cursor: default;
   box-shadow: none;
+  animation: none;
 }
-/* Player already buzzed this question and rebuzz is off */
 .buzz-btn.already-buzzed:disabled {
   opacity: .25;
   background: linear-gradient(145deg, #374151, #1f2937);
@@ -529,7 +529,7 @@ kbd {
   display: inline-block;
   width: 8px; height: 8px;
   border-radius: 50%;
-  background: var(--buzz-red);
+  background: var(--buzz-purple);
   box-shadow: 0 0 6px var(--buzz-glow);
   vertical-align: middle;
   margin: 0 3px;
@@ -983,6 +983,12 @@ input[type="range"]::-moz-range-thumb {
   display: flex;
   gap: 10px;
   justify-content: flex-end;
+}
+
+/* ── Animations ───────────────────────────────────────────────────────── */
+@keyframes buzz-glow-pulse {
+  0%, 100% { box-shadow: 0 0 24px rgba(139,92,246,.35), 0 4px 20px rgba(0,0,0,.4); }
+  50%      { box-shadow: 0 0 32px rgba(139,92,246,.5), 0 4px 24px rgba(0,0,0,.5); }
 }
 
 /* ======================================================================
