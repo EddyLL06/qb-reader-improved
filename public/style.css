@@ -136,12 +136,13 @@ kbd {
   font-weight: 800;
   letter-spacing: -.03em;
   line-height: 1.1;
-}
-.logo .accent {
-  background: linear-gradient(135deg, var(--primary), var(--accent));
+  background: linear-gradient(135deg, #a78bfa, #7c3aed);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
+}
+.logo .accent {
+  /* gradient inherited from .logo */
 }
 .subtitle { color: var(--text-2); margin-top: 10px; font-size: 1.05rem; }
 
@@ -222,6 +223,14 @@ kbd {
 .hdr-left, .hdr-right { display: flex; align-items: center; gap: 10px; }
 .room-title { font-size: 1rem; font-weight: 700; }
 
+.hdr-right .btn-icon {
+  transition: background .15s, border-color .15s;
+}
+.hdr-right .btn-icon:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
 /* ======================================================================
    GAME LAYOUT – 3-column, fills remaining viewport height
    ====================================================================== */
@@ -262,14 +271,21 @@ kbd {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   margin-bottom: 4px;
-  transition: background .15s;
+  transition: background 600ms ease-out;
 }
-.player-item.highlight { background: var(--accent-bg); }
+.player-item.highlight {
+  background: rgba(139, 92, 246, 0.08);
+  border-left: 3px solid rgba(139, 92, 246, 0.4);
+}
+
+.player-item.score-changed {
+  background: rgba(139, 92, 246, 0.12);
+}
 
 .player-name { font-weight: 600; font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
 .player-score { font-weight: 700; font-size: .95rem; color: var(--accent); }
 .player-stats {
-  font-size: .72rem;
+  font-size: .75rem;
   color: var(--text-3);
   margin-top: 2px;
 }
@@ -482,7 +498,8 @@ kbd {
   color: var(--text-3);
   font-size: .82rem;
   font-style: italic;
-  padding: 4px 0;
+  padding: 4px 0 4px 10px;
+  border-left: 3px solid rgba(139, 92, 246, 0.25);
 }
 
 /* ── Question block: meta + text in one card ───────────────────────────── */
@@ -659,7 +676,7 @@ kbd {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   padding-bottom: 8px;
 }
 
@@ -669,7 +686,7 @@ kbd {
   padding: 3px 0;
   word-break: break-word;
 }
-.chat-msg .chat-author { font-weight: 700; margin-right: 6px; }
+.chat-msg .chat-author { font-weight: 700; margin-right: 6px; color: #a78bfa; }
 .chat-msg.system { color: var(--text-3); font-style: italic; font-size: .78rem; }
 
 .chat-input-row { margin-top: auto; flex-shrink: 0; }
