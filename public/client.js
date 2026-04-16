@@ -283,7 +283,14 @@ function onLeftRoom() {
 // ══════════════════════════════════════════════════════════════════════════
 function onPlayerJoin(p) { addSystemEntry(p.username + ' joined.'); }
 function onPlayerLeave(p){ addSystemEntry(p.username + ' left.'); }
-function onScores(list)  { renderScores(list); }
+function onScores(list) {
+  renderScores(list);
+  // Flash score-changed highlight on all player items
+  document.querySelectorAll('.player-item').forEach(el => {
+    el.classList.add('score-changed');
+    setTimeout(() => el.classList.remove('score-changed'), 600);
+  });
+}
 
 function renderScores(players) {
   playerListEl.innerHTML = players.map(p => {
@@ -733,7 +740,7 @@ function onGameOver(data) {
     </div>
   `).join('');
 
-  gameOverModal.classList.remove('hidden');
+  openModal(gameOverModal);
   addSystemEntry('\uD83C\uDFC6 ' + data.winner + ' wins!');
 }
 
@@ -975,17 +982,38 @@ function collectSettingsValues() {
 
 function saveFilter() {
   socket.emit('settings', { ...collectFilterValues(), ...collectSettingsValues(), _type: 'filter' });
-  filterModal.classList.add('hidden');
+  closeModal(filterModal);
 }
 
 function saveSettings() {
   socket.emit('settings', { ...collectFilterValues(), ...collectSettingsValues(), _type: 'game' });
-  settingsModal.classList.add('hidden');
+  closeModal(settingsModal);
 }
 
 // ══════════════════════════════════════════════════════════════════════════
 //  UI HELPERS
 // ══════════════════════════════════════════════════════════════════════════
+
+// ── Modal animation helpers ───────────────────────────────────────────────
+function openModal(modal) {
+  modal.classList.remove('hidden');
+  // Force reflow so transition starts from initial opacity:0 state
+  modal.offsetHeight;
+  modal.classList.add('active');
+}
+
+function closeModal(modal) {
+  modal.classList.remove('active');
+  const dialog = modal.querySelector('.modal-dialog');
+  if (!dialog) { modal.classList.add('hidden'); return; }
+  dialog.addEventListener('transitionend', function handler() {
+    dialog.removeEventListener('transitionend', handler);
+    if (!modal.classList.contains('active')) {
+      modal.classList.add('hidden');
+    }
+  });
+}
+
 function updateBuzzBtn() {
   const inBuzzable   = gameState === 'reading' || gameState === 'end-of-question';
   const alreadyBuzzed = myBuzzedThisQuestion && !(lastSettings?.allowRebuzz);
@@ -1079,12 +1107,22 @@ function showAnswerUI() {
   if (bar) bar.style.display = '';
   resetTimerFill(timerFill);
   if (timerSecondsDisplay) { timerSecondsDisplay.textContent = ''; timerSecondsDisplay.classList.remove('danger'); }
+  // Trigger slide-in transition
+  answerSection.offsetHeight; // force reflow
+  answerSection.classList.add('visible');
   setTimeout(() => answerInput.focus(), 50);
 }
 
 function hideAnswerUI() {
-  answerSection.classList.add('hidden');
+  answerSection.classList.remove('visible');
   if (clientTimerIsAnswer) stopClientTimer();
+  // After transition completes, apply display:none via .hidden
+  answerSection.addEventListener('transitionend', function handler() {
+    answerSection.removeEventListener('transitionend', handler);
+    if (!answerSection.classList.contains('visible')) {
+      answerSection.classList.add('hidden');
+    }
+  });
 }
 
 function showSpectatorTimer(label, totalSecs, isEOQ) {
@@ -1095,14 +1133,24 @@ function showSpectatorTimer(label, totalSecs, isEOQ) {
   resetTimerFill(spectatorTimerFill);
   liveAnswerDisplay.classList.add('hidden');
   liveAnswerDisplay.textContent = '';
+  // Trigger slide-in transition
+  spectatorTimer.offsetHeight; // force reflow
+  spectatorTimer.classList.add('visible');
 }
 
 function hideSpectatorTimer() {
-  spectatorTimer.classList.add('hidden');
+  spectatorTimer.classList.remove('visible');
   spectatorTimer.classList.remove('eoq-window');
   liveAnswerDisplay.classList.add('hidden');
   liveAnswerDisplay.textContent = '';
   if (!clientTimerIsAnswer) stopClientTimer();
+  // After transition completes, apply display:none via .hidden
+  spectatorTimer.addEventListener('transitionend', function handler() {
+    spectatorTimer.removeEventListener('transitionend', handler);
+    if (!spectatorTimer.classList.contains('visible')) {
+      spectatorTimer.classList.add('hidden');
+    }
+  });
 }
 
 function esc(str) {
@@ -1170,32 +1218,44 @@ function bindEvents() {
   });
 
   // Filter modal (categories + difficulties)
-  filterBtn.addEventListener('click', () => filterModal.classList.remove('hidden'));
-  closeFilterBtn.addEventListener('click', () => filterModal.classList.add('hidden'));
-  filterModal.querySelector('.modal-backdrop').addEventListener('click', () => filterModal.classList.add('hidden'));
+  filterBtn.addEventListener('click', () => openModal(filterModal));
+  closeFilterBtn.addEventListener('click', () => closeModal(filterModal));
+  filterModal.querySelector('.modal-backdrop').addEventListener('click', () => closeModal(filterModal));
   saveFilterBtn.addEventListener('click', saveFilter);
   toggleAllCatsBtn.addEventListener('click', toggleAllCategories);
 
   // Settings modal (game options)
-  settingsBtn.addEventListener('click', () => settingsModal.classList.remove('hidden'));
-  closeSettingsBtn.addEventListener('click', () => settingsModal.classList.add('hidden'));
-  settingsModal.querySelector('.modal-backdrop').addEventListener('click', () => settingsModal.classList.add('hidden'));
+  settingsBtn.addEventListener('click', () => openModal(settingsModal));
+  closeSettingsBtn.addEventListener('click', () => closeModal(settingsModal));
+  settingsModal.querySelector('.modal-backdrop').addEventListener('click', () => closeModal(settingsModal));
   saveSettingsBtn.addEventListener('click', saveSettings);
   speedSlider.addEventListener('input', () => { speedVal.textContent = speedSlider.value; });
 
   // Game over modal
-  continueGameBtn.addEventListener('click', () => gameOverModal.classList.add('hidden'));
+  continueGameBtn.addEventListener('click', () => closeModal(gameOverModal));
   newGameBtn.addEventListener('click', () => {
-    gameOverModal.classList.add('hidden');
+    closeModal(gameOverModal);
     socket.emit('clear-stats');
     socket.emit('next');
   });
-  gameOverModal.querySelector('.modal-backdrop').addEventListener('click', () => gameOverModal.classList.add('hidden'));
+  gameOverModal.querySelector('.modal-backdrop').addEventListener('click', () => closeModal(gameOverModal));
 
   // Keyboard shortcuts
   document.addEventListener('keydown', e => {
     const tag = e.target.tagName;
     const isInput = tag === 'INPUT' || tag === 'TEXTAREA';
+
+    // Escape — close topmost visible modal
+    if (e.key === 'Escape') {
+      const modals = [gameOverModal, settingsModal, filterModal];
+      for (const modal of modals) {
+        if (!modal.classList.contains('hidden')) {
+          closeModal(modal);
+          break;
+        }
+      }
+      return;
+    }
 
     if ((e.code === 'Space' || e.key === ' ') && !isInput) {
       e.preventDefault();
