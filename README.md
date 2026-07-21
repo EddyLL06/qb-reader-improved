@@ -115,6 +115,12 @@ Override the level at any time:
 LOG_LEVEL=debug npm start
 ```
 
+### Log privacy and retention
+
+Depending on the configured log level, server logs may include socket identifiers, room names, player-provided names, submitted answers, answer results, winners, and settings changes. Room names, player names, chat-adjacent gameplay data, and submitted answers are user-provided and should be treated as potentially identifying information.
+
+Operators should restrict log access, avoid `debug` logging in production unless actively troubleshooting, configure an appropriate retention and deletion policy with their hosting provider, and never publish raw production logs without reviewing and redacting them. The application does not persist gameplay to a database by default, but hosting platforms and external log aggregators may retain their own copies according to their configured policies.
+
 ## Project Structure
 
 ```
