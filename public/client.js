@@ -41,17 +41,11 @@ const liveAnswerDisplay   = $('live-answer-display');
 const eventLog        = $('event-log');
 const centreCol       = $('centre-col');
 
-const chatMessages    = $('chat-messages');
-const chatInput       = $('chat-input');
-
 // Filter modal (categories + difficulties)
 const filterModal     = $('filter-modal');
 const filterBtn       = $('filter-btn');
 const closeFilterBtn  = $('close-filter-btn');
 const diffChecks      = $('difficulty-checks');
-const catColCats      = $('cat-col-cats');
-const catColSubs      = $('cat-col-subs');
-const catColAlts      = $('cat-col-alts');
 const toggleAllCatsBtn= $('toggle-all-cats-btn');
 const saveFilterBtn   = $('save-filter-btn');
 
@@ -96,7 +90,6 @@ const CAT_COLORS = {
 // ── State ──────────────────────────────────────────────────────────────────
 let socket = null;
 let myId = '';
-let myUsername = '';
 let gameState = 'idle';
 let canBuzz = false;
 let isBonusPlayer = false;
@@ -131,16 +124,83 @@ let clientTimerIsAnswer  = false; // true → drives answer UI; false → specta
 let liveAnswerTimer = null;
 
 // ── Connect ────────────────────────────────────────────────────────────────
+let token;
+try { token = sessionStorage.getItem('qbl-session'); } catch {}
+
+function rememberSession(value) {
+  token = value;
+  try {
+    if (value) sessionStorage.setItem('qbl-session', value);
+    else sessionStorage.removeItem('qbl-session');
+  } catch {}
+}
+
+function connectionStatus(message = '') {
+  $('connection').textContent = message;
+  $('connection').hidden = !message;
+}
+
+function showRequestError(data) {
+  updateButtons();
+  const entry = document.createElement('div');
+  entry.className = 'event-log-entry system-entry';
+  entry.textContent = data.message;
+  function action(text, run) {
+    const button = document.createElement('button');
+    button.className = 'btn btn-ghost';
+    button.textContent = text;
+    button.onclick = run;
+    entry.append(button);
+  }
+  if (data.filters) action('Edit filters', () => filterBtn.click());
+  if (data.repeats) action('Allow repeats', () => {
+    if (!confirm('Clear the room’s seen ' + data.repeats + ' history?')) return;
+    socket.emit('allow-repeats', data.repeats);
+    entry.remove();
+  });
+  eventLog.prepend(entry);
+}
+
 function connect() {
   socket = io();
+  joinBtn.disabled = true;
   socket.on('connect', () => {
-    myId = socket.id;
-    // Re-request constants on every connect/reconnect (fixes race with room-state)
     socket.emit('get-constants');
+    socket.emit('get-rooms');
+    if (token) {
+      connectionStatus('Rejoining your room…');
+      socket.emit('resume-room', token);
+    } else {
+      connectionStatus();
+      $('app').inert = false;
+      joinBtn.disabled = false;
+    }
   });
-  socket.on('disconnect', () => addSystemEntry('Disconnected from server.'));
-  socket.on('reconnect',  () => addSystemEntry('Reconnected.'));
-  socket.on('error', (d) => addSystemEntry(d.message || 'An error occurred.'));
+  function offline() {
+    clearTimeout(liveAnswerTimer);
+    joinBtn.disabled = true;
+    $('app').inert = true;
+    connectionStatus('Connection lost. Reconnecting…');
+  }
+  socket.on('disconnect', reason => {
+    if (reason !== 'io server disconnect') offline();
+    else socket.connect();
+  });
+  socket.on('connect_error', offline);
+  socket.on('session', rememberSession);
+  function expired(message) {
+    onLeftRoom();
+    connectionStatus(message);
+    setTimeout(() => {
+      if ($('connection').textContent === message) connectionStatus();
+    }, 5500);
+  }
+  socket.on('session-expired', () => expired('Session expired. Join the room again.'));
+  socket.on('session-replaced', () => expired('This session moved to another tab.'));
+  socket.on('notice', addSystemEntry);
+  socket.on('error', showRequestError);
+  socket.on('bonus-pending', () => { gameState = 'bonus-start'; updateButtons(); });
+  socket.on('bonus-unavailable', () => { gameState = 'answer-revealed'; updateButtons(); });
 
   socket.on('constants', onConstants);
   socket.on('room-list', onRoomList);
@@ -169,7 +229,6 @@ function connect() {
   socket.on('bonus-end',      onBonusEnd);
 
   socket.on('live-answer',     onLiveAnswer);
-  socket.on('chat',            onChat);
   socket.on('settings-updated',onSettingsUpdated);
   socket.on('game-over',       onGameOver);
 
@@ -215,11 +274,12 @@ function onRoomList(rooms) {
 }
 
 function joinRoom() {
+  if (joinBtn.disabled) return;
   const username = usernameInput.value.trim();
   const room = roomInput.value.trim();
   if (!username) { usernameInput.focus(); return; }
   if (!room)     { roomInput.focus(); return; }
-  myUsername = username;
+  joinBtn.disabled = true;
   try { localStorage.setItem('qbl-name', username); } catch {}
   socket.emit('join-room', { roomName: room, username });
 }
@@ -228,6 +288,10 @@ function joinRoom() {
 //  ROOM STATE (full sync)
 // ══════════════════════════════════════════════════════════════════════════
 function onRoomState(data) {
+  $('app').inert = false;
+  connectionStatus();
+  myId = data.playerId;
+  for (const modal of document.querySelectorAll('.modal.active')) closeModal(modal);
   showGame();
   roomTitle.textContent = data.roomName;
   renderScores(data.players);
@@ -237,24 +301,28 @@ function onRoomState(data) {
   canBuzz = false;
   isBonusPlayer = false;
   isAnswering = false;
-  myBuzzedThisQuestion = false;
+  myBuzzedThisQuestion = data.buzzed;
   stopClientTimer();
 
   eventLog.innerHTML = '';
-  chatMessages.innerHTML = '';
   addSystemEntry('Joined room ' + data.roomName);
   hideAnswerUI();
   hideSpectatorTimer();
 
   const q = data.question;
+  if (data.winner) return onGameOver(data);
   if (!q) { updateButtons(); return; }
 
   if (q.state === 'reading' || q.state === 'buzzing' || q.state === 'answer-revealed' || q.state === 'end-of-question') {
     createQuestionBlock(q);
     if (q.words) currentQText.textContent = q.words;
     if (q.state === 'reading')           { canBuzz = true; }
-    if (q.state === 'end-of-question')   { canBuzz = true; showSpectatorTimer('Buzz window — no penalty!', 10, true); }
-    if (q.state === 'buzzing' && q.buzzedPlayerId === myId) { showAnswerUI(); }
+    if (q.state === 'end-of-question') {
+      canBuzz = true;
+      showSpectatorTimer('Buzz window — no penalty!', q.remaining, true);
+      startClientTimer(q.remaining, 10, false);
+    }
+
     if (q.state === 'answer-revealed') {
       if (q.fullQuestion) currentQText.textContent = q.fullQuestion;
       appendAnswerToBlock(currentQBlock, q.answer, 'dead');
@@ -262,15 +330,36 @@ function onRoomState(data) {
   } else if (q.state?.startsWith('bonus')) {
     if (q.category) {
       createQuestionBlock(q);
-      if (q.words) currentQText.textContent = q.words || '';
+      currentQText.textContent = q.fullQuestion || q.words || '';
+      if (q.answer) appendAnswerToBlock(currentQBlock, q.answer, 'correct');
     }
-    rebuildBonusUI(q);
+    if (q.bonusParts) rebuildBonusUI(q);
+  }
+  if (q.state === 'buzzing' || q.state === 'bonus-reading') {
+    const bonus = q.state === 'bonus-reading';
+    isAnswering = (bonus ? q.bonusPlayerId : q.buzzedPlayerId) === myId;
+    if (isAnswering) {
+      showAnswerUI();
+      answerInput.value = q.live || '';
+      promptText.textContent = q.judging ? 'Checking answer…' : q.prompt || '';
+      promptText.classList.toggle('hidden', !promptText.textContent);
+    } else {
+      showSpectatorTimer((bonus ? q.bonusPlayer : q.buzzedPlayer) + ' is answering…', q.remaining, false);
+      onLiveAnswer({ text: q.live });
+    }
+    if (!q.judging) startClientTimer(q.remaining, bonus && !q.prompt ? 20 : 10, isAnswering);
   }
 
   updateButtons();
 }
 
 function onLeftRoom() {
+  rememberSession(null);
+  clearTimeout(liveAnswerTimer);
+  stopClientTimer();
+  for (const modal of document.querySelectorAll('.modal.active')) closeModal(modal);
+  $('app').inert = false;
+  joinBtn.disabled = false;
   showLobby();
   currentQBlock = null;
   currentQText = null;
@@ -300,7 +389,7 @@ function renderScores(players) {
     return `
       <div class="player-item${isMe ? ' highlight' : ''}">
         <div class="player-info">
-          <span class="player-name" title="${esc(p.username)}">${esc(p.username)}</span>
+          <span class="player-name">${esc(p.username)}${p.away ? " (away)" : ""}</span>
           <span class="player-stats">${statsLine} &middot; PPB ${ppb}</span>
         </div>
         <span class="player-score">${p.points}</span>
@@ -349,7 +438,7 @@ function createQuestionBlock(data) {
   const tags = [];
   if (data.category)    tags.push(data.category);
   if (data.subcategory) tags.push(data.subcategory);
-  if (data.difficulty)  tags.push('Diff ' + data.difficulty);
+  if (data.difficulty != null) tags.push('Diff ' + data.difficulty);
   if (data.set)         tags.push(data.set);
   meta.innerHTML = tags.map(t => `<span class="meta-tag">${esc(t)}</span>`).join('');
   block.appendChild(meta);
@@ -371,7 +460,7 @@ function appendAnswerToBlock(block, answerHtml, kind, label) {
   const ad = document.createElement('div');
   ad.className = 'answer-display ' + kind;
   ad.innerHTML =
-    `<div class="answer-label ${kind}">${label || 'ANSWER'}</div>` +
+    `<div class="answer-label ${kind}">${esc(label || 'ANSWER')}</div>` +
     `<div class="answer-text">${answerHtml}</div>`;
   block.appendChild(ad);
 }
@@ -396,7 +485,7 @@ function onNewTossup(data) {
 
 function onWord(data) {
   if (!currentQText) return;
-  currentQText.textContent += (currentQText.textContent ? ' ' : '') + data.word;
+  currentQText.append((currentQText.hasChildNodes() ? ' ' : '') + data.word);
 }
 
 function onRevealRemaining(data) {
@@ -411,7 +500,7 @@ function onRevealRemaining(data) {
 function onPlayerBuzzed(data) {
   gameState = 'buzzing';
   canBuzz = false;
-  updateBuzzBtn();
+  updateButtons();
 
   // Insert buzz marker in question text
   if (currentQText) {
@@ -501,6 +590,7 @@ function onAnswerPrompt(data) {
   promptText.textContent = data.prompt;
   promptText.classList.remove('hidden');
   if (data.playerId === myId) {
+    answerInput.disabled = false;
     answerInput.value = '';
     answerInput.focus();
   }
@@ -707,9 +797,7 @@ function rebuildBonusUI(q) {
   currentBonusBlock = block;
   currentBonusParts = parts;
 
-  if (q.state === 'bonus-reading' && isBonusPlayer) {
-    showAnswerUI();
-  }
+
   updateButtons();
 }
 
@@ -742,28 +830,6 @@ function onGameOver(data) {
 
   openModal(gameOverModal);
   addSystemEntry('\uD83C\uDFC6 ' + data.winner + ' wins!');
-}
-
-// ══════════════════════════════════════════════════════════════════════════
-//  CHAT
-// ══════════════════════════════════════════════════════════════════════════
-function onChat(data) {
-  const div = document.createElement('div');
-  div.className = 'chat-msg';
-  const author = document.createElement('span');
-  author.className = 'chat-author';
-  author.textContent = data.username;
-  div.appendChild(author);
-  div.appendChild(document.createTextNode(data.message));
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-}
-
-function sendChat() {
-  const msg = chatInput.value.trim();
-  if (!msg) return;
-  socket.emit('chat', msg);
-  chatInput.value = '';
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -811,157 +877,159 @@ function applySettings(s) {
   lastSettings = s;
   speedSlider.value = s.readingSpeed;
   speedVal.textContent = s.readingSpeed;
-  minYearInput.value = s.minYear;
-  maxYearInput.value = s.maxYear;
   targetScoreInput.value = s.targetScore || 0;
   bonusesToggle.checked = s.bonuses;
   negsToggle.checked = s.negs;
   rebuzzToggle.checked = s.allowRebuzz;
-  powermarkToggle.checked = s.powermarkOnly;
-  standardToggle.checked = s.standardOnly;
 
-  // Rebuild difficulty chips — only if data has arrived
-  if (Object.keys(difficultiesData).length > 0) {
-    diffChecks.innerHTML = '';
-    for (const [num, label] of Object.entries(difficultiesData)) {
-      const chip = document.createElement('span');
-      chip.className = 'chip' + (s.difficulties.includes(Number(num)) ? ' selected' : '');
-      chip.dataset.value = num;
-      chip.textContent = num + ' \u2013 ' + label;
-      chip.addEventListener('click', () => chip.classList.toggle('selected'));
-      diffChecks.appendChild(chip);
-    }
-  }
-
-  // Rebuild 3-column category UI — only if data has arrived
-  if (categoriesData.length > 0) {
-    buildCategoryUI(s);
-  }
+  const summary = s.categories.length === categoriesData.length ? 'All categories' :
+    s.categories.length <= 2 ? s.categories.join(' + ') : s.categories.length + ' categories';
+  filterBtn.title = (s.distribution === 'balanced' ? 'Balanced · ' : '') + summary + ' · Levels ' + s.difficulties.join(', ');
+  $('active-filters').textContent = filterBtn.title;
 }
 
-function buildCategoryUI(s) {
-  // Keep header rows, clear the rest
-  const catHeader = catColCats.querySelector('.cat-col-header');
-  const subHeader = catColSubs.querySelector('.cat-col-header');
-  const altHeader = catColAlts.querySelector('.cat-col-header');
-  catColCats.innerHTML = '';
-  catColSubs.innerHTML = '';
-  catColAlts.innerHTML = '';
-  if (catHeader) catColCats.appendChild(catHeader);
-  if (subHeader) catColSubs.appendChild(subHeader);
-  if (altHeader) catColAlts.appendChild(altHeader);
+const topics = $('topics');
+const allLevels = $('all-levels');
+const checkedValues = root => [...root.querySelectorAll('input:checked:not(:disabled)')].map(input => input.value);
 
+function choice(container, value, label, selected) {
+  const row = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.value = value;
+  box.checked = selected;
+  row.append(box, label);
+  container.append(row);
+  return box;
+}
+
+function selectGroup(root, checked) {
+  for (const input of root.querySelectorAll('input')) input.checked = checked;
+  refreshFilter();
+}
+
+function buildFilters(s) {
+  diffChecks.replaceChildren();
+  topics.replaceChildren();
+  for (const [n, label] of Object.entries(difficultiesData)) {
+    choice(diffChecks, n, n + ' · ' + label, s.difficulties.includes(Number(n)));
+  }
   for (const cat of categoriesData) {
-    const color = CAT_COLORS[cat] || '#94a3b8';
-    const isSelected = s.categories.includes(cat);
-
-    // ── Category button (col 1) ──
-    const btn = document.createElement('button');
-    btn.className = 'cat-btn' + (isSelected ? ' selected' : '');
-    btn.dataset.cat = cat;
-    btn.style.setProperty('--cat-color', color);
-    btn.textContent = cat;
-    btn.addEventListener('click', () => toggleCategory(cat, btn));
-    catColCats.appendChild(btn);
-
-    // ── Subcategory buttons (col 2) ──
-    const subs = subcategoriesData[cat] || [];
-    for (const sub of subs) {
-      if (sub === cat) continue;
-      const subBtn = document.createElement('button');
-      const subSelected = s.subcategories.includes(sub);
-      subBtn.className = 'sub-btn' + (subSelected ? ' selected' : '') + (isSelected ? '' : ' sub-hidden');
-      subBtn.dataset.sub = sub;
-      subBtn.dataset.parentCat = cat;
-      subBtn.style.setProperty('--cat-color', color);
-      // Shorten label: strip leading category name
-      subBtn.textContent = sub.replace(new RegExp('^' + cat + '\\s*'), '');
-      subBtn.addEventListener('click', () => subBtn.classList.toggle('selected'));
-      catColSubs.appendChild(subBtn);
-    }
-
-    // ── Alt subcategory buttons (col 3) ──
+    const group = document.createElement('section');
+    group.innerHTML = '<div class="topic-head"></div><div class="topic-body" hidden>' +
+      '<div class="subs choices"></div><div class="alternates"><p class="filter-help"></p>' +
+      '<div class="choices"></div></div></div>';
+    const head = group.firstChild;
+    const body = group.lastChild;
+    const subs = subcategoriesData[cat];
     const alts = altSubcategoriesData[cat] || [];
-    if (alts.length > 0) {
-      const hdr = document.createElement('div');
-      hdr.className = 'cat-alt-header' + (isSelected ? '' : ' sub-hidden');
-      hdr.dataset.parentCat = cat;
-      hdr.style.setProperty('--cat-color', color);
-      hdr.textContent = cat;
-      catColAlts.appendChild(hdr);
-
-      for (const alt of alts) {
-        const altBtn = document.createElement('button');
-        const altSelected = (s.alternateSubcategories || []).includes(alt);
-        altBtn.className = 'alt-btn' + (altSelected ? ' selected' : '') + (isSelected ? '' : ' sub-hidden');
-        altBtn.dataset.alt = alt;
-        altBtn.dataset.parentCat = cat;
-        altBtn.style.setProperty('--cat-color', color);
-        altBtn.textContent = alt;
-        altBtn.addEventListener('click', () => altBtn.classList.toggle('selected'));
-        catColAlts.appendChild(altBtn);
+    const parent = choice(head, cat, cat, s.categories.includes(cat));
+    parent.onchange = () => {
+      for (const input of body.querySelectorAll('input')) input.checked = parent.checked;
+    };
+    if (subs.length > 1) {
+      for (const sub of subs) {
+        choice(body.firstChild, sub, sub, s.subcategories.includes(sub));
       }
     }
+    if (subs.length > 1 || alts.length) {
+      const expand = document.createElement('button');
+      expand.className = 'btn btn-ghost';
+      expand.setAttribute('aria-label', cat + ' topics');
+      expand.setAttribute('aria-expanded', 'false');
+      expand.onclick = () => {
+        body.hidden = !body.hidden;
+        expand.setAttribute('aria-expanded', String(!body.hidden));
+      };
+      head.append(expand);
+    }
+    if (alts.length) {
+      const scope = ['Science', 'Fine Arts'].includes(cat) ? 'Other ' + cat : cat;
+      body.lastChild.dataset.scope = scope;
+      body.lastChild.firstChild.textContent = 'Narrow ' + scope + ' by topic';
+      const limited = alts.some(a => s.alternateSubcategories.includes(a));
+      for (const alt of alts) {
+        const active = scope === cat ? parent.checked : s.subcategories.includes(scope);
+        const box = choice(body.lastChild.lastChild, alt, alt, active && (!limited || s.alternateSubcategories.includes(alt)));
+        box.onchange = () => {
+          if (!box.checked) return;
+          // A fine-grained choice can be the first selection after Clear all.
+          if (scope !== cat) {
+            for (const sub of body.firstChild.querySelectorAll('input')) {
+              if (sub.value === scope) sub.checked = true;
+            }
+          } else if (!parent.checked) {
+            parent.checked = true;
+            for (const sub of body.firstChild.querySelectorAll('input')) sub.checked = true;
+          }
+        };
+      }
+    }
+    topics.append(group);
   }
+  refreshFilter();
+  filterModal.querySelector('.modal-body').scrollTop = 0;
 }
 
-function toggleCategory(cat, btn) {
-  const isNowSelected = btn.classList.toggle('selected');
-
-  // Subcategories in col 2
-  catColSubs.querySelectorAll(`.sub-btn[data-parent-cat="${cat}"]`).forEach(sub => {
-    if (isNowSelected) {
-      sub.classList.remove('sub-hidden');
-      sub.classList.add('selected');
-    } else {
-      sub.classList.add('sub-hidden');
-      sub.classList.remove('selected');
+function refreshFilter(event) {
+  let invalidScope = '';
+  for (const group of topics.children) {
+    const parent = group.querySelector('.topic-head input');
+    const subs = group.querySelector('.subs');
+    const alts = group.querySelector('.alternates');
+    const scope = alts.dataset.scope;
+    const chosen = checkedValues(subs);
+    const count = subs.childElementCount;
+    if (count) parent.checked = chosen.length > 0;
+    if (scope) {
+      const enabled = scope === parent.value ? parent.checked : chosen.includes(scope);
+      const changedSub = subs.contains(event?.target || null);
+      if (!enabled || (changedSub && !checkedValues(alts).length)) {
+        for (const box of alts.querySelectorAll('input')) box.checked = enabled;
+      }
+      if (enabled && !checkedValues(alts).length) invalidScope = scope;
     }
-  });
-
-  // Alt subcategory header + buttons in col 3
-  catColAlts.querySelectorAll(`[data-parent-cat="${cat}"]`).forEach(el => {
-    if (isNowSelected) {
-      el.classList.remove('sub-hidden');
-    } else {
-      el.classList.add('sub-hidden');
-      el.classList.remove('selected');
-    }
-  });
+    const boxes = group.querySelectorAll('.topic-body input:enabled');
+    const selected = checkedValues(group.lastChild).length;
+    const restricted = scope && checkedValues(alts).length < alts.querySelectorAll('input').length;
+    parent.indeterminate = parent.checked && (chosen.length < count || restricted);
+    const expand = group.querySelector('button');
+    if (expand) expand.textContent = 'Topics ' + selected + '/' + boxes.length +
+      (group.lastChild.hidden ? ' ▾' : ' ▴');
+  }
+  const { categories, difficulties, minYear, maxYear, distribution } = collectFilterValues();
+  const invalidYears = !minYear || (maxYear !== 'latest' && maxYear < minYear);
+  $('distribution-help').textContent = distribution === 'balanced'
+    ? 'One question per available category in each shuffled round.'
+    : 'Questions are sampled together across the selected categories.';
+  const full = categories.length === topics.childElementCount && !topics.querySelector(':indeterminate');
+  toggleAllCatsBtn.textContent = full ? 'Clear all' : 'Select all';
+  allLevels.textContent = difficulties.length === diffChecks.childElementCount ? 'Clear all' : 'Select all';
+  saveFilterBtn.disabled = invalidYears || !categories.length || !difficulties.length || !!invalidScope;
+  $('preset-save').disabled = $('preset-update').disabled = saveFilterBtn.disabled;
+  $('filter-count').textContent = invalidYears ? 'Check year range' : !difficulties.length ? 'Choose a difficulty' :
+    !categories.length ? 'Choose a category' : invalidScope ? 'Choose a topic in ' + invalidScope :
+    categories.length + ' of ' + categoriesData.length + ' categories · ' + difficulties.length + ' levels';
 }
 
-function toggleAllCategories() {
-  const allCatBtns = catColCats.querySelectorAll('.cat-btn');
-  const anySelected = [...allCatBtns].some(b => b.classList.contains('selected'));
-  allCatBtns.forEach(btn => {
-    const cat = btn.dataset.cat;
-    if (anySelected) {
-      btn.classList.remove('selected');
-      catColSubs.querySelectorAll(`.sub-btn[data-parent-cat="${cat}"]`).forEach(s => {
-        s.classList.add('sub-hidden'); s.classList.remove('selected');
-      });
-      catColAlts.querySelectorAll(`[data-parent-cat="${cat}"]`).forEach(el => {
-        el.classList.add('sub-hidden'); el.classList.remove('selected');
-      });
-    } else {
-      btn.classList.add('selected');
-      catColSubs.querySelectorAll(`.sub-btn[data-parent-cat="${cat}"]`).forEach(s => {
-        s.classList.remove('sub-hidden'); s.classList.add('selected');
-      });
-      catColAlts.querySelectorAll(`[data-parent-cat="${cat}"]`).forEach(el => {
-        el.classList.remove('sub-hidden');
-      });
-    }
-  });
-}
-
-// Collect the filter values (difficulties + categories) into an object
 function collectFilterValues() {
+  const values = selector => [...topics.querySelectorAll(selector + ' input:checked:enabled')].map(box => box.value);
+  const categories = [...topics.querySelectorAll('.topic-head input')].filter(box => box.checked).map(box => box.value);
+  const subcategories = values('.subs');
+  const alternateSubcategories = [];
+  for (const cat of categories) {
+    if (subcategoriesData[cat].length === 1) subcategories.push(...subcategoriesData[cat]);
+  }
+  for (const group of topics.querySelectorAll('.alternates')) {
+    const selected = checkedValues(group);
+    if (selected.length < group.querySelectorAll('input').length) alternateSubcategories.push(...selected);
+  }
   return {
-    difficulties:           [...diffChecks.querySelectorAll('.chip.selected')].map(c => Number(c.dataset.value)),
-    categories:             [...catColCats.querySelectorAll('.cat-btn.selected')].map(b => b.dataset.cat),
-    subcategories:          [...catColSubs.querySelectorAll('.sub-btn.selected:not(.sub-hidden)')].map(b => b.dataset.sub),
-    alternateSubcategories: [...catColAlts.querySelectorAll('.alt-btn.selected:not(.sub-hidden)')].map(b => b.dataset.alt),
+    categories, subcategories, alternateSubcategories, difficulties: checkedValues(diffChecks).map(Number),
+    distribution: $('distribution').value,
+    minYear: Number(minYearInput.value),
+    maxYear: maxYearInput.value === 'latest' ? 'latest' : Number(maxYearInput.value),
+    powermarkOnly: powermarkToggle.checked, standardOnly: standardToggle.checked,
   };
 }
 
@@ -969,24 +1037,22 @@ function collectFilterValues() {
 function collectSettingsValues() {
   return {
     readingSpeed: Number(speedSlider.value),
-    minYear:      Number(minYearInput.value),
-    maxYear:      Number(maxYearInput.value),
+
     targetScore:  Number(targetScoreInput.value) || 0,
     bonuses:      bonusesToggle.checked,
     negs:         negsToggle.checked,
     allowRebuzz:  rebuzzToggle.checked,
-    powermarkOnly:powermarkToggle.checked,
-    standardOnly: standardToggle.checked,
+
   };
 }
 
 function saveFilter() {
-  socket.emit('settings', { ...collectFilterValues(), ...collectSettingsValues(), _type: 'filter' });
+  socket.emit('settings', { ...collectFilterValues(), _type: 'filter' });
   closeModal(filterModal);
 }
 
 function saveSettings() {
-  socket.emit('settings', { ...collectFilterValues(), ...collectSettingsValues(), _type: 'game' });
+  socket.emit('settings', { ...collectSettingsValues(), _type: 'game' });
   closeModal(settingsModal);
 }
 
@@ -996,14 +1062,18 @@ function saveSettings() {
 
 // ── Modal animation helpers ───────────────────────────────────────────────
 function openModal(modal) {
+  gameView.inert = true;
   modal.classList.remove('hidden');
   // Force reflow so transition starts from initial opacity:0 state
   modal.offsetHeight;
   modal.classList.add('active');
+  modal.querySelector('button')?.focus({ preventScroll: true });
 }
 
 function closeModal(modal) {
   modal.classList.remove('active');
+  gameView.inert = !!document.querySelector('.modal.active');
+  if (modal === filterModal) filterBtn.focus();
   const dialog = modal.querySelector('.modal-dialog');
   if (!dialog) { modal.classList.add('hidden'); return; }
   dialog.addEventListener('transitionend', function handler() {
@@ -1098,6 +1168,7 @@ function _clientTimerTick() {
 }
 
 function showAnswerUI() {
+  answerInput.disabled = false;
   answerSection.classList.remove('hidden');
   buzzBtn.disabled = true;
   answerInput.value = '';
@@ -1110,7 +1181,7 @@ function showAnswerUI() {
   // Trigger slide-in transition
   answerSection.offsetHeight; // force reflow
   answerSection.classList.add('visible');
-  setTimeout(() => answerInput.focus(), 50);
+  answerInput.focus();
 }
 
 function hideAnswerUI() {
@@ -1156,14 +1227,14 @@ function hideSpectatorTimer() {
 function esc(str) {
   const d = document.createElement('div');
   d.textContent = str || '';
-  return d.innerHTML;
+  return d.innerHTML.replaceAll('"', '&quot;');
 }
 
 // ══════════════════════════════════════════════════════════════════════════
 //  ACTIONS
 // ══════════════════════════════════════════════════════════════════════════
 function buzz() {
-  if (!canBuzz) return;
+  if (!canBuzz || buzzBtn.disabled) return;
   if (gameState !== 'reading' && gameState !== 'end-of-question') return;
   canBuzz = false;
   myBuzzedThisQuestion = true;
@@ -1172,6 +1243,7 @@ function buzz() {
 }
 
 function submitAnswer() {
+  if (!socket.connected || !isAnswering || answerInput.disabled) return;
   const ans = answerInput.value.trim();
   socket.emit('answer', ans);
   answerInput.disabled = true;
@@ -1179,6 +1251,9 @@ function submitAnswer() {
 }
 
 function nextQuestion() {
+  if (nextBtn.disabled) return;
+  nextBtn.disabled = true;
+  nextBtn.textContent = gameState === 'reading' || gameState === 'end-of-question' ? 'Skipping…' : 'Loading…';
   socket.emit('next');
 }
 
@@ -1197,7 +1272,7 @@ function bindEvents() {
   roomInput.addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
 
   // Game controls
-  leaveBtn.addEventListener('click', () => socket.emit('leave-room'));
+  leaveBtn.addEventListener('click', () => { rememberSession(null); socket.emit('leave-room'); });
   buzzBtn.addEventListener('click', buzz);
   submitAnswerBtn.addEventListener('click', submitAnswer);
   nextBtn.addEventListener('click', nextQuestion);
@@ -1212,20 +1287,20 @@ function bindEvents() {
     liveAnswerTimer = setTimeout(sendLiveAnswer, 50);
   });
 
-  // Chat
-  chatInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); sendChat(); }
-  });
-
   // Filter modal (categories + difficulties)
-  filterBtn.addEventListener('click', () => openModal(filterModal));
+  filterBtn.addEventListener('click', () => {
+    presets.open(lastSettings);
+    openModal(filterModal);
+  });
   closeFilterBtn.addEventListener('click', () => closeModal(filterModal));
   filterModal.querySelector('.modal-backdrop').addEventListener('click', () => closeModal(filterModal));
   saveFilterBtn.addEventListener('click', saveFilter);
-  toggleAllCatsBtn.addEventListener('click', toggleAllCategories);
+  filterModal.addEventListener('change', refreshFilter);
+  toggleAllCatsBtn.onclick = () => selectGroup(topics, toggleAllCatsBtn.textContent === 'Select all');
+  allLevels.onclick = () => selectGroup(diffChecks, allLevels.textContent === 'Select all');
 
   // Settings modal (game options)
-  settingsBtn.addEventListener('click', () => openModal(settingsModal));
+  settingsBtn.addEventListener('click', () => { applySettings(lastSettings); openModal(settingsModal); });
   closeSettingsBtn.addEventListener('click', () => closeModal(settingsModal));
   settingsModal.querySelector('.modal-backdrop').addEventListener('click', () => closeModal(settingsModal));
   saveSettingsBtn.addEventListener('click', saveSettings);
@@ -1257,6 +1332,7 @@ function bindEvents() {
       return;
     }
 
+    if (!socket.connected || $('app').inert || e.repeat || !gameView.classList.contains('active') || document.querySelector('.modal.active')) return;
     if ((e.code === 'Space' || e.key === ' ') && !isInput) {
       e.preventDefault();
       buzz();
@@ -1282,5 +1358,4 @@ function bindEvents() {
 
   connect();
   bindEvents();
-  socket.emit('get-rooms');
 })();

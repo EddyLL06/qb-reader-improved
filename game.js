@@ -1,3 +1,4 @@
+const QuestionPool = require('./question-pool');
 const api = require('./api');
 const log = require('./logger');
 
@@ -41,16 +42,17 @@ const ALTERNATE_SUBCATEGORIES = {
 };
 
 const DIFFICULTIES = {
+  0: 'Pop Culture',
   1: 'Middle School',
   2: 'Easy High School',
   3: 'Regular High School',
   4: 'Hard High School',
   5: 'National High School',
   6: 'Easy College',
-  7: 'Regular College',
-  8: 'Hard College',
-  9: 'Open',
-  10: 'National',
+  7: 'Medium College',
+  8: 'Regionals College',
+  9: 'Nationals College',
+  10: 'Open',
 };
 
 // ---------------------------------------------------------------------------
@@ -77,6 +79,7 @@ class Player {
     return {
       id: this.id,
       username: this.username,
+      away: !this.socket,
       powers: this.powers,
       tens: this.tens,
       negs: this.negs,
@@ -95,6 +98,7 @@ class Room {
   constructor(name, io) {
     this.name = name;
     this.io = io;
+    this.channel = 'game:' + name;
     this.players = new Map();
     this.state = STATES.IDLE;
 
@@ -111,6 +115,7 @@ class Room {
     this.buzzedPlayers = new Set();
     this.answerTimer = null;
     this.answerCountdown = null;
+    this.prompt = '';
     this.currentLiveAnswer = '';
 
     // End-of-question window state
@@ -127,16 +132,10 @@ class Room {
     // Win condition
     this._gameOverTriggered = false;
 
-    // Caches
-    this.tossupCache = [];
-    this.bonusCache = [];
-    this._tossupFetchPromise = null;
-    this._bonusFetchPromise = null;
-
-    // Settings
+    this.history = { tossups: new Set(), bonuses: new Set() };
     this.settings = {
-      categories: [],
-      subcategories: [],
+      categories: [...CATEGORIES],
+      subcategories: Object.values(SUBCATEGORIES).flat(),
       alternateSubcategories: [],
       difficulties: [4, 5],
       readingSpeed: 50,
@@ -146,15 +145,17 @@ class Room {
       powermarkOnly: false,
       standardOnly: false,
       minYear: 2005,
-      maxYear: 2025,
+      maxYear: 'latest',
+      distribution: 'random',
       targetScore: 0,
     };
+    this.resetPools();
   }
 
   // -- helpers ---------------------------------------------------------------
 
   emit(event, data) {
-    this.io.to(this.name).emit(event, data);
+    this.io.to(this.channel).emit(event, data);
   }
 
   playerList() {
@@ -172,20 +173,24 @@ class Room {
   addPlayer(socket, username) {
     const player = new Player(socket.id, username, socket);
     this.players.set(socket.id, player);
-    socket.join(this.name);
+    socket.join(this.channel);
     log.debug('Player added to room', { room: this.name, playerId: socket.id, username, playerCount: this.players.size });
 
-    // Full state sync for the new player
-    socket.emit('room-state', {
-      roomName: this.name,
-      players: this.playerList(),
-      state: this.state,
-      settings: this.settings,
-      question: this._questionSnapshot(),
-    });
-
+    this.sync(player);
     this.emit('player-join', { id: player.id, username: player.username });
     this._emitScores();
+  }
+
+  sync(player) {
+    player.socket.emit('room-state', {
+      roomName: this.name,
+      playerId: player.id,
+      players: this.playerList(),
+      settings: this.settings,
+      buzzed: this.buzzedPlayers.has(player.id),
+      winner: this.winner,
+      question: this._questionSnapshot(),
+    });
   }
 
   /** @returns {boolean} true when room is now empty */
@@ -193,12 +198,13 @@ class Room {
     const player = this.players.get(socketId);
     if (!player) return this.players.size === 0;
 
+    if (this.judging === socketId) this.judging = null;
     this.players.delete(socketId);
     this.emit('player-leave', { id: socketId, username: player.username });
     this._emitScores();
 
     // Handle mid-game departures
-    if (this.buzzedPlayer === socketId) {
+    if (this.state === STATES.BUZZING && this.buzzedPlayer === socketId) {
       this._clearAnswerTimer();
       this.buzzedPlayer = null;
       if (this.buzzedFromEndOfQuestion) {
@@ -223,7 +229,7 @@ class Room {
     const player = this.players.get(playerId);
     if (!player) return;
     this.currentLiveAnswer = (text || '').substring(0, 200);
-    player.socket.broadcast.to(this.name).emit('live-answer', {
+    player.socket.broadcast.to(this.channel).emit('live-answer', {
       playerId,
       username: player.username,
       text: this.currentLiveAnswer,
@@ -233,7 +239,14 @@ class Room {
   // -- snapshot for late joiners ---------------------------------------------
 
   _questionSnapshot() {
-    const snap = { state: this.state, words: this.revealedWords.join(' ') };
+    const snap = {
+      remaining: Math.max(0, Math.ceil(((this.deadline || 0) - Date.now()) / 1000)),
+      live: this.currentLiveAnswer,
+      prompt: this.prompt,
+      judging: !!this.judging,
+      state: this.state,
+      words: this.revealedWords.join(' '),
+    };
 
     if (this.buzzedPlayer) {
       const bp = this.players.get(this.buzzedPlayer);
@@ -241,7 +254,7 @@ class Room {
       snap.buzzedPlayerId = this.buzzedPlayer;
     }
 
-    if (this.state === STATES.ANSWER_REVEALED && this.currentTossup) {
+    if ((this.state === STATES.ANSWER_REVEALED || this.state.startsWith('bonus')) && this.currentTossup) {
       snap.fullQuestion = this.currentTossup.question_sanitized;
       snap.answer = this.currentTossup.answer;
     }
@@ -260,7 +273,7 @@ class Room {
       snap.bonusParts = [];
       const limit = this.state === STATES.BONUS_DONE
         ? this.currentBonus.parts.length
-        : this.bonusPart + 1;
+        : this.bonusPart + Number(this.state === STATES.BONUS_READING);
       for (let i = 0; i < limit && i < this.currentBonus.parts.length; i++) {
         snap.bonusParts.push({
           part: this.currentBonus.parts_sanitized[i],
@@ -279,78 +292,49 @@ class Room {
 
   // -- question caching ------------------------------------------------------
 
-  _refillTossups() {
-    if (this._tossupFetchPromise) return this._tossupFetchPromise;
-    log.debug('Refilling tossup cache', { room: this.name, currentSize: this.tossupCache.length });
-    const s = this.settings;
-    this._tossupFetchPromise = api.getRandomTossups({
-      number: 20,
-      difficulties: s.difficulties.length ? s.difficulties : undefined,
-      categories: s.categories.length ? s.categories : undefined,
-      subcategories: s.subcategories.length ? s.subcategories : undefined,
-      alternateSubcategories: s.alternateSubcategories.length ? s.alternateSubcategories : undefined,
-      minYear: s.minYear,
-      maxYear: s.maxYear,
-      powermarkOnly: s.powermarkOnly || undefined,
-      standardOnly: s.standardOnly || undefined,
-    }).then(data => {
-      const count = (data.tossups || []).length;
-      this.tossupCache.push(...(data.tossups || []));
-      log.debug('Tossup cache refilled', { room: this.name, fetched: count, newSize: this.tossupCache.length });
-      if (count === 0) log.warn('Tossup fetch returned 0 results — check category/difficulty filters', { room: this.name });
-    }).catch(e => {
-      log.error('Tossup fetch failed', { room: this.name, error: e.message });
-    }).finally(() => {
-      this._tossupFetchPromise = null;
-    });
-    return this._tossupFetchPromise;
-  }
-
-  _refillBonuses() {
-    if (this._bonusFetchPromise) return this._bonusFetchPromise;
-    log.debug('Refilling bonus cache', { room: this.name, currentSize: this.bonusCache.length });
-    const s = this.settings;
-    this._bonusFetchPromise = api.getRandomBonuses({
-      number: 20,
-      difficulties: s.difficulties.length ? s.difficulties : undefined,
-      categories: s.categories.length ? s.categories : undefined,
-      subcategories: s.subcategories.length ? s.subcategories : undefined,
-      alternateSubcategories: s.alternateSubcategories.length ? s.alternateSubcategories : undefined,
-      minYear: s.minYear,
-      maxYear: s.maxYear,
-      standardOnly: s.standardOnly || undefined,
-    }).then(data => {
-      const count = (data.bonuses || []).length;
-      this.bonusCache.push(...(data.bonuses || []));
-      log.debug('Bonus cache refilled', { room: this.name, fetched: count, newSize: this.bonusCache.length });
-      if (count === 0) log.warn('Bonus fetch returned 0 results — check category/difficulty filters', { room: this.name });
-    }).catch(e => {
-      log.error('Bonus fetch failed', { room: this.name, error: e.message });
-    }).finally(() => {
-      this._bonusFetchPromise = null;
-    });
-    return this._bonusFetchPromise;
-  }
-
-  async _nextTossup() {
-    if (this.tossupCache.length === 0) {
-      await this._refillTossups();
-    } else if (this.tossupCache.length < 5 && this.settings.categories.length > 0) {
-      this._refillTossups(); // background fill, no await
+  resetPools() {
+    this.pools = {};
+    for (const kind of ['tossups', 'bonuses']) {
+      this.pools[kind] = new QuestionPool(kind, this.history[kind], this.settings,
+        { subs: SUBCATEGORIES, alts: ALTERNATE_SUBCATEGORIES },
+        message => this.emit('notice', message));
     }
-    return this.tossupCache.shift();
+    this.exhausted = null;
   }
 
-  async _nextBonus() {
-    if (this.bonusCache.length === 0) {
-      await this._refillBonuses();
-    } else if (this.bonusCache.length < 5 && this.settings.categories.length > 0) {
-      this._refillBonuses(); // background fill, no await
+  async draw(kind) {
+    while (!this.destroyed) {
+      const pool = this.pools[kind];
+      try {
+        const question = await pool.next();
+        if (pool !== this.pools[kind] || this.destroyed) continue;
+        if (question) {
+          this.exhausted = null;
+          return question;
+        }
+        const repeats = pool.duplicates && pool.seen.size > 0;
+        this.exhausted = repeats ? kind : null;
+        this.emit('error', {
+          message: repeats ? 'Could not find unseen ' + kind + '. Try wider filters or allow repeats.'
+            : 'No matching ' + kind + ' found. Try wider filters.',
+          repeats: this.exhausted, filters: true,
+        });
+      } catch (error) {
+        if (pool !== this.pools[kind] || this.destroyed) continue;
+        log.warn('Question request failed', { kind, error: error.message });
+        this.emit('error', { message: 'QBReader could not load ' + kind + '. Please try again shortly.' });
+      }
+      return;
     }
-    return this.bonusCache.shift();
   }
 
-  // -- word parsing ----------------------------------------------------------
+  allowRepeats(kind) {
+    if (!this.exhausted || this.exhausted !== kind) return;
+    this.history[kind].clear();
+    this.pools[kind].retryAt?.clear();
+    this.exhausted = null;
+    this.emit('notice', 'The room can draw previously seen ' + kind + ' again.');
+  }
 
   _parseWords(text) {
     const raw = text.split(/\s+/).filter(Boolean);
@@ -382,7 +366,13 @@ class Room {
     if (this.state === STATES.IDLE ||
         this.state === STATES.ANSWER_REVEALED ||
         this.state === STATES.BONUS_DONE) {
-      await this._startTossup();
+      if (this.loadingTossup) return;
+      this.loadingTossup = true;
+      try {
+        await this._startTossup();
+      } finally {
+        this.loadingTossup = false;
+      }
     } else if (this.state === STATES.READING) {
       this._skipTossup();
     } else if (this.state === STATES.END_OF_QUESTION) {
@@ -393,15 +383,14 @@ class Room {
   async _startTossup() {
     this._clearAllTimers();
     this._gameOverTriggered = false;
+    this.winner = null;
     this.state = STATES.IDLE;
 
-    const tossup = await this._nextTossup();
-    if (!tossup) {
-      log.warn('No tossup available after cache refill', { room: this.name });
-      this.emit('error', { message: 'No questions found. Try adjusting filters.' });
-      return;
-    }
-
+    const tossup = await this.draw('tossups');
+    if (!tossup || this.destroyed) return;
+    this.pools.tossups.presented(tossup);
+    this.bonusPlayer = null;
+    this.bonusPartPoints = [];
     this.currentTossup = tossup;
     this.currentBonus = null;
     this.words = this._parseWords(tossup.question_sanitized);
@@ -410,9 +399,10 @@ class Room {
     this.buzzedPlayer = null;
     this.buzzedPlayers = new Set();
     this.buzzedFromEndOfQuestion = false;
+    this.prompt = '';
     this.currentLiveAnswer = '';
 
-    for (const p of this.players.values()) p.tuh++;
+    for (const p of this.players.values()) if (p.socket) p.tuh++;
 
     log.info('Tossup started', { room: this.name, category: tossup.category, subcategory: tossup.subcategory, difficulty: tossup.difficulty, set: tossup.set?.name, words: this.words.length });
     this.state = STATES.READING;
@@ -472,6 +462,7 @@ class Room {
     // in this window unless allowRebuzz is on.
     this.buzzedPlayer = null;
 
+    this.deadline = Date.now() + 10000;
     let remaining = 10;
     this.emit('end-of-question-window', { seconds: remaining });
 
@@ -538,6 +529,7 @@ class Room {
     this.buzzedPlayer = playerId;
     this.buzzedPlayers.add(playerId);
     this.state = STATES.BUZZING;
+    this.prompt = '';
     this.currentLiveAnswer = '';
 
     log.info('Buzz', { room: this.name, player: player.username, wordIndex: this.wordIndex, fromEOQ: inEOQ });
@@ -553,6 +545,7 @@ class Room {
   }
 
   _startAnswerTimer(seconds) {
+    this.deadline = Date.now() + seconds * 1000;
     let remaining = seconds;
     this.emit('timer', { seconds: remaining, total: seconds, type: 'tossup' });
 
@@ -574,10 +567,16 @@ class Room {
   // -- answer judging --------------------------------------------------------
 
   async handleAnswer(playerId, givenAnswer) {
-    if (this.state === STATES.BUZZING && playerId === this.buzzedPlayer) {
-      await this._judgeTossup(playerId, givenAnswer);
-    } else if (this.state === STATES.BONUS_READING && playerId === this.bonusPlayer) {
-      await this._judgeBonus(playerId, givenAnswer);
+    if (this.judging || typeof givenAnswer !== 'string') return;
+    this.judging = playerId;
+    try {
+      if (this.state === STATES.BUZZING && playerId === this.buzzedPlayer) {
+        await this._judgeTossup(playerId, givenAnswer.slice(0, 500));
+      } else if (this.state === STATES.BONUS_READING && playerId === this.bonusPlayer) {
+        await this._judgeBonus(playerId, givenAnswer.slice(0, 500));
+      }
+    } finally {
+      if (this.judging === playerId) this.judging = null;
     }
   }
 
@@ -590,12 +589,16 @@ class Room {
     try {
       result = await api.checkAnswer(this.currentTossup.answer, givenAnswer);
     } catch (e) {
-      log.error('Tossup check-answer API error', { room: this.name, error: e.message });
-      result = { directive: 'reject' };
+      if (this.destroyed || this.players.get(playerId) !== player) return;
+      this.emit('notice', 'QBReader could not judge the answer. Please submit again.');
+      result = { directive: 'prompt', directedPrompt: 'Check failed. Please resubmit.' };
     }
+    if (this.destroyed || this.players.get(playerId) !== player) return;
 
     // Prompt: let them try again; reset timer
     if (result.directive === 'prompt') {
+      this.currentLiveAnswer = '';
+      this.prompt = result.directedPrompt || 'Be more specific.';
       this.emit('answer-prompt', {
         playerId,
         username: player.username,
@@ -629,7 +632,9 @@ class Room {
 
       if (!this._gameOverTriggered && this.settings.bonuses) {
         this.bonusPlayer = playerId;
-        setTimeout(() => this._startBonus(), 1500);
+        this.state = STATES.BONUS_START;
+        this.emit('bonus-pending', {});
+        this.transition = setTimeout(() => this._startBonus(), 1500);
       }
     } else {
       // reject
@@ -683,6 +688,7 @@ class Room {
     this._clearAllTimers();
     log.info('Game over', { room: this.name, winner: winner.username, points: winner.points, targetScore: this.settings.targetScore });
     this.state = STATES.IDLE;
+    this.winner = winner.username;
     this.emit('game-over', {
       winner: winner.username,
       players: this.playerList(),
@@ -692,16 +698,19 @@ class Room {
   // -- bonus flow ------------------------------------------------------------
 
   async _startBonus() {
-    const bonus = await this._nextBonus();
-    if (!bonus || !bonus.parts || bonus.parts.length === 0) {
-      this.state = STATES.IDLE;
-      this.emit('error', { message: 'No bonus questions available.' });
+    const tossup = this.currentTossup;
+    const bonus = await this.draw('bonuses');
+    if (this.destroyed || this.state !== STATES.BONUS_START || this.currentTossup !== tossup) return;
+    if (!bonus) {
+      this.state = STATES.ANSWER_REVEALED;
+      this.emit('bonus-unavailable', {});
       return;
     }
-
+    this.pools.bonuses.presented(bonus);
     this.currentBonus = bonus;
     this.bonusPart = 0;
     this.bonusPartPoints = [];
+    this.prompt = '';
     this.currentLiveAnswer = '';
 
     const player = this.players.get(this.bonusPlayer);
@@ -717,7 +726,7 @@ class Room {
       numParts: bonus.parts.length,
     });
 
-    setTimeout(() => this._showBonusPart(), 2000);
+    this.transition = setTimeout(() => this._showBonusPart(), 2000);
   }
 
   _showBonusPart() {
@@ -726,6 +735,7 @@ class Room {
       return;
     }
     this.state = STATES.BONUS_READING;
+    this.prompt = '';
     this.currentLiveAnswer = '';
     this.emit('bonus-part', {
       partNumber: this.bonusPart,
@@ -736,6 +746,7 @@ class Room {
   }
 
   _startBonusTimer(seconds) {
+    this.deadline = Date.now() + seconds * 1000;
     let remaining = seconds;
     this.emit('timer', { seconds: remaining, total: seconds, type: 'bonus' });
 
@@ -759,11 +770,15 @@ class Room {
     try {
       result = await api.checkAnswer(this.currentBonus.answers[this.bonusPart], givenAnswer);
     } catch (e) {
-      log.error('Bonus check-answer API error', { room: this.name, error: e.message });
-      result = { directive: 'reject' };
+      if (this.destroyed || this.players.get(playerId) !== player) return;
+      this.emit('notice', 'QBReader could not judge the answer. Please submit again.');
+      result = { directive: 'prompt', directedPrompt: 'Check failed. Please resubmit.' };
     }
+    if (this.destroyed || this.players.get(playerId) !== player) return;
 
     if (result.directive === 'prompt') {
+      this.currentLiveAnswer = '';
+      this.prompt = result.directedPrompt || 'Be more specific.';
       this.emit('answer-prompt', {
         playerId,
         username: player.username,
@@ -790,15 +805,17 @@ class Room {
     if (correct) this._checkWinCondition();
     if (this._gameOverTriggered) return;
 
+    this.state = STATES.BONUS_START;
     this.bonusPart++;
     if (this.bonusPart < this.currentBonus.parts.length) {
-      setTimeout(() => this._showBonusPart(), 1500);
+      this.transition = setTimeout(() => this._showBonusPart(), 1500);
     } else {
-      setTimeout(() => this._endBonus(), 1500);
+      this.transition = setTimeout(() => this._endBonus(), 1500);
     }
   }
 
   _endBonus() {
+    clearTimeout(this.transition);
     if (this.bonusTimer) { clearInterval(this.bonusTimer); this.bonusTimer = null; }
     this.state = STATES.BONUS_DONE;
     const total = this.bonusPartPoints.reduce((a, b) => a + b, 0);
@@ -813,27 +830,41 @@ class Room {
     this.bonusPlayer = null;
   }
 
-  // -- chat ------------------------------------------------------------------
-
-  handleChat(playerId, message) {
-    const player = this.players.get(playerId);
-    if (!player || !message || !message.trim()) return;
-    this.emit('chat', {
-      username: player.username,
-      message: message.trim().substring(0, 500),
-      playerId,
-    });
-  }
-
-  // -- settings --------------------------------------------------------------
-
   handleSettings(playerId, s) {
+    if (!s || typeof s !== 'object') return;
+    const latest = new Date().getFullYear();
+    const min = s.minYear === undefined ? this.settings.minYear : s.minYear;
+    const max = s.maxYear === undefined ? this.settings.maxYear : s.maxYear;
+    if (!Number.isInteger(min) || min < 2000 || min > latest ||
+        (max !== 'latest' && (!Number.isInteger(max) || max < min || max > latest)) ||
+        ('distribution' in s && !['random', 'balanced'].includes(s.distribution))) {
+      this.players.get(playerId)?.socket?.emit('error', { message: 'Check the year range and distribution.' });
+      return;
+    }
+    for (const key of ['negs', 'bonuses', 'allowRebuzz', 'standardOnly', 'powermarkOnly']) {
+      if (key in s && typeof s[key] !== 'boolean') return;
+    }
+    for (const key of ['readingSpeed', 'targetScore']) {
+      if (key in s && !Number.isFinite(s[key])) return;
+    }
     const prevSettings = { ...this.settings };
-
-    if (s.categories !== undefined)               this.settings.categories = s.categories;
-    if (s.subcategories !== undefined)            this.settings.subcategories = s.subcategories;
-    if (s.alternateSubcategories !== undefined)   this.settings.alternateSubcategories = s.alternateSubcategories;
-    if (s.difficulties !== undefined)             this.settings.difficulties = s.difficulties;
+    const keys = ['categories', 'subcategories', 'alternateSubcategories', 'difficulties'];
+    if (keys.some(key => key in s)) {
+      if (!keys.every(key => Array.isArray(s[key]))) return;
+      const categories = CATEGORIES.filter(c => s.categories.includes(c));
+      const difficulties = Object.keys(DIFFICULTIES).map(Number).filter(n => s.difficulties.includes(n));
+      if (!categories.length || !difficulties.length) return;
+      const subcategories = categories.flatMap(c => {
+        const selected = SUBCATEGORIES[c].filter(sub => s.subcategories.includes(sub));
+        return selected.length ? selected : SUBCATEGORIES[c];
+      });
+      const alternateSubcategories = categories.flatMap(c => {
+        if (c === 'Science' && !subcategories.includes('Other Science')) return [];
+        if (c === 'Fine Arts' && !subcategories.includes('Other Fine Arts')) return [];
+        return (ALTERNATE_SUBCATEGORIES[c] || []).filter(alt => s.alternateSubcategories.includes(alt));
+      });
+      Object.assign(this.settings, { categories, difficulties, subcategories, alternateSubcategories });
+    }
     if (s.readingSpeed !== undefined)             this.settings.readingSpeed = Math.max(0, Math.min(100, s.readingSpeed));
     if (s.bonuses !== undefined)                  this.settings.bonuses = s.bonuses;
     if (s.negs !== undefined)                     this.settings.negs = s.negs;
@@ -844,11 +875,13 @@ class Room {
     if (s.maxYear !== undefined)                  this.settings.maxYear = s.maxYear;
     if (s.targetScore !== undefined)              this.settings.targetScore = Math.max(0, Number(s.targetScore) || 0);
 
-    // Invalidate caches (including any in-flight fetches)
-    this.tossupCache = [];
-    this.bonusCache = [];
-    this._tossupFetchPromise = null;
-    this._bonusFetchPromise = null;
+    if (s.distribution) this.settings.distribution = s.distribution;
+    const queryKeys = [...keys, 'distribution', 'minYear', 'maxYear', 'powermarkOnly', 'standardOnly'];
+    if (queryKeys.some(key => JSON.stringify(prevSettings[key]) !== JSON.stringify(this.settings[key]))) {
+      for (const pool of Object.values(this.pools)) pool.dispose();
+      this.resetPools();
+      this.pools.tossups.prefetch();
+    }
 
     const player = this.players.get(playerId);
     log.info('Settings updated', { room: this.name, updatedBy: player?.username, type: s._type || 'game', categories: this.settings.categories.length, difficulties: this.settings.difficulties });
@@ -861,6 +894,7 @@ class Room {
   }
 
   handleClearStats() {
+    this.winner = null;
     for (const p of this.players.values()) {
       p.powers = p.tens = p.negs = p.tuh = p.bonusPoints = p.bonusesHeard = 0;
     }
@@ -870,6 +904,7 @@ class Room {
   // -- cleanup ---------------------------------------------------------------
 
   _clearAllTimers() {
+    clearTimeout(this.transition);
     if (this.wordTimer)          { clearTimeout(this.wordTimer);         this.wordTimer = null; }
     if (this.answerCountdown)    { clearInterval(this.answerCountdown);  this.answerCountdown = null; }
     if (this.answerTimer)        { clearTimeout(this.answerTimer);       this.answerTimer = null; }
@@ -877,7 +912,11 @@ class Room {
     if (this.endWindowCountdown) { clearInterval(this.endWindowCountdown); this.endWindowCountdown = null; }
   }
 
-  destroy() { this._clearAllTimers(); }
+  destroy() {
+    this.destroyed = true;
+    this._clearAllTimers();
+    for (const pool of Object.values(this.pools)) pool.dispose();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -895,22 +934,11 @@ class RoomManager {
   }
 
   list() {
-    return [...this.rooms.values()]
-      .filter(r => r.players.size > 0)
-      .map(r => ({ name: r.name, playerCount: r.players.size, state: r.state }));
-  }
-
-  handleDisconnect(socket) {
-    if (!socket.currentRoom) return;
-    const room = socket.currentRoom;
-    const empty = room.removePlayer(socket.id);
-    if (empty) { room.destroy(); this.rooms.delete(room.name); }
-  }
-
-  cleanup() {
-    for (const [name, room] of this.rooms) {
-      if (room.players.size === 0) { room.destroy(); this.rooms.delete(name); }
-    }
+    return [...this.rooms.values()].map(room => ({
+      name: room.name,
+      playerCount: [...room.players.values()].filter(player => player.socket).length,
+      state: room.state,
+    })).filter(room => room.playerCount);
   }
 }
 

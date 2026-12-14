@@ -4,12 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>QuizBowl Live</title>
+  <script src="theme.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="connection" role="status" hidden></div>
 <div id="app">
 
   <!-- ================================================================== -->
@@ -48,6 +50,11 @@
     </div>
 
     <footer class="lobby-footer">
+      <label class="theme-control">Appearance
+          <select class="theme-select">
+            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+          </select>
+        </label>
       Questions from <a href="https://www.qbreader.org" target="_blank" rel="noopener">QBReader</a>
     </footer>
   </div>
@@ -62,11 +69,12 @@
         <h2 id="room-title" class="room-title"></h2>
       </div>
       <div class="hdr-right">
+        <small id="active-filters"></small>
         <!-- Filter icon: categories & difficulties -->
-        <button id="filter-btn" class="btn btn-ghost btn-icon" title="Categories &amp; Difficulties">
+        <button id="filter-btn" class="btn btn-ghost" title="Categories &amp; Difficulties">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
-          </svg>
+          </svg> Filters
         </button>
         <!-- Gear icon: game settings -->
         <button id="settings-btn" class="btn btn-ghost btn-icon" title="Game Settings">
@@ -97,7 +105,7 @@
         <!-- Answer input -->
         <div id="answer-section" class="answer-section hidden">
           <div class="answer-row">
-            <input id="answer-input" type="text" placeholder="Type your answer…" autocomplete="off">
+            <input aria-label="Your answer" enterkeyhint="send" id="answer-input" type="text" placeholder="Type your answer…" autocomplete="off">
             <button id="submit-answer-btn" class="btn btn-primary">Submit</button>
           </div>
           <div class="timer-bar"><div id="timer-fill" class="timer-fill"></div></div>
@@ -121,14 +129,6 @@
         </div>
       </main>
 
-      <!-- Chat -->
-      <aside class="panel chat-panel">
-        <h3>Chat</h3>
-        <div id="chat-messages" class="chat-messages"></div>
-        <div class="chat-input-row">
-          <input id="chat-input" type="text" placeholder="Send a message…" maxlength="500" autocomplete="off">
-        </div>
-      </aside>
     </div>
   </div>
 
@@ -137,42 +137,64 @@
   <!-- ================================================================== -->
   <div id="filter-modal" class="modal hidden">
     <div class="modal-backdrop"></div>
-    <div class="modal-dialog filter-dialog">
+    <div class="modal-dialog filter-dialog" role="dialog" aria-modal="true" aria-label="Room filters">
       <div class="modal-header">
         <h2>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:6px"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-          Categories &amp; Difficulties
+          Question filters
         </h2>
-        <button id="close-filter-btn" class="btn btn-ghost btn-icon">&times;</button>
+        <button aria-label="Close filters" id="close-filter-btn" class="btn btn-ghost btn-icon">&times;</button>
       </div>
       <div class="modal-body">
 
-        <div class="setting-group">
-          <label>Difficulties</label>
-          <div id="difficulty-checks" class="chip-grid"></div>
+        <div class="preset-row">
+          <select id="presets" aria-label="Question preset"></select>
+          <button class="btn btn-ghost" id="preset-save">Save as…</button>
         </div>
-
-        <div class="setting-group">
-          <div class="cat-header-row">
-            <label style="margin-bottom:0">Categories</label>
-            <button id="toggle-all-cats-btn" class="btn btn-ghost btn-sm">Toggle All</button>
+        <div id="preset-tools" hidden>
+          <button class="btn btn-ghost" id="preset-update">Update</button>
+          <button class="btn btn-ghost" id="preset-rename">Rename</button>
+          <button class="btn btn-ghost" id="preset-delete">Delete</button>
+        </div>
+        <p class="filter-help" role="status" id="preset-info"></p>
+        <div class="query-options">
+          <div>Distribution
+            <select id="distribution" aria-label="Distribution">
+              <option value="random">Random</option><option value="balanced">Balanced</option>
+            </select>
           </div>
-          <div class="cat-3col">
-            <div class="cat-col" id="cat-col-cats">
-              <div class="cat-col-header">Category</div>
-            </div>
-            <div class="cat-col" id="cat-col-subs">
-              <div class="cat-col-header">Subcategory</div>
-            </div>
-            <div class="cat-col" id="cat-col-alts">
-              <div class="cat-col-header">Alternate</div>
-            </div>
+          <div>From
+            <select id="min-year" aria-label="Minimum year"></select>
+          </div>
+          <div>Through
+            <select id="max-year" aria-label="Maximum year"></select>
           </div>
         </div>
-
+        <p id="distribution-help" class="filter-help"></p>
+        <details class="source-options">
+          <summary>Question options</summary>
+          <label class="toggle-label">
+            <input id="powermark-toggle" type="checkbox">
+            <span>Powermark-only questions</span>
+          </label>
+          <label class="toggle-label">
+            <input id="standard-toggle" type="checkbox">
+            <span>Standard tournament sets only</span>
+          </label>
+        </details>
+        <div class="filter-heading"><strong>Difficulties</strong>
+          <button class="btn btn-ghost" id="all-levels">Select all</button>
+        </div>
+        <div id="difficulty-checks" class="choices"></div>
+        <div class="filter-heading"><strong>Categories</strong>
+          <button id="toggle-all-cats-btn" class="btn btn-ghost">Select all</button>
+        </div>
+        <p class="filter-help">Check a category for all its topics, or expand Topics to choose individually.</p>
+        <div id="topics"></div>
       </div>
       <div class="modal-footer">
-        <button id="save-filter-btn" class="btn btn-primary">Save</button>
+        <small id="filter-count" role="status"></small>
+        <button id="save-filter-btn" class="btn btn-primary">Apply to room</button>
       </div>
     </div>
   </div>
@@ -193,18 +215,14 @@
       <div class="modal-body">
 
         <div class="setting-group">
+          <label class="theme-control">Appearance
+          <select class="theme-select">
+            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+          </select>
+        </label>
           <label>Reading Speed <span id="speed-val" class="tag">50</span></label>
           <input id="speed-slider" type="range" min="0" max="100" value="50">
           <div class="range-labels"><span>Slow</span><span>Fast</span></div>
-        </div>
-
-        <div class="setting-group">
-          <label>Year Range</label>
-          <div class="inline-fields">
-            <input id="min-year" type="number" min="2000" max="2026" value="2005">
-            <span class="sep">&ndash;</span>
-            <input id="max-year" type="number" min="2000" max="2026" value="2025">
-          </div>
         </div>
 
         <div class="setting-group">
@@ -224,14 +242,6 @@
           <label class="toggle-label">
             <input id="rebuzz-toggle" type="checkbox">
             <span>Allow rebuzz (same player can buzz again)</span>
-          </label>
-          <label class="toggle-label">
-            <input id="powermark-toggle" type="checkbox">
-            <span>Powermark-only questions</span>
-          </label>
-          <label class="toggle-label">
-            <input id="standard-toggle" type="checkbox">
-            <span>Standard tournament sets only</span>
           </label>
         </div>
       </div>
@@ -264,6 +274,7 @@
 </div>
 
 <script src="/socket.io/socket.io.js"></script>
+<script src="presets.js"></script>
 <script src="client.js"></script>
 </body>
 </html>
